@@ -12,12 +12,23 @@ export default function RequireAuth() {
 
   useEffect(() => {
     const controller = new AbortController()
+    let expiryTimer: ReturnType<typeof setTimeout> | undefined
     void apiRequest('/api/v1/auth/me', { signal: controller.signal })
       .then((result) => {
-        if (!isRecord(result) || !isRecord(result.user)) {
+        if (
+          !isRecord(result) ||
+          !isRecord(result.user) ||
+          typeof result.expires_at !== 'string'
+        ) {
           throw new Error('Respons sesi pengguna tidak valid.')
         }
+        const remainingTime = Date.parse(result.expires_at) - Date.now()
+        if (!Number.isFinite(remainingTime) || remainingTime <= 0) {
+          setSessionState('unauthenticated')
+          return
+        }
         setSessionState('authenticated')
+        expiryTimer = setTimeout(() => setSessionState('unauthenticated'), remainingTime)
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return
@@ -29,7 +40,10 @@ export default function RequireAuth() {
         setSessionState('error')
       })
 
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+      if (expiryTimer !== undefined) clearTimeout(expiryTimer)
+    }
   }, [retryKey])
 
   if (sessionState === 'checking') {

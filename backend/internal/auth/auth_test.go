@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
 	"github.com/gin-gonic/gin"
@@ -65,6 +66,9 @@ func TestLoginCreatesHttpOnlyServerSideSession(t *testing.T) {
 	}
 	if cookie.Secure {
 		t.Fatal("development session cookie should not require HTTPS")
+	}
+	if cookie.MaxAge != int(sessionLifetime.Seconds()) {
+		t.Fatalf("expected session cookie lifetime of %d seconds, got %d", int(sessionLifetime.Seconds()), cookie.MaxAge)
 	}
 
 	rawToken, err := hex.DecodeString(cookie.Value)
@@ -157,10 +161,12 @@ func TestMeReturnsCurrentSessionUser(t *testing.T) {
 
 	rawToken := []byte("01234567890123456789012345678901")
 	tokenHash := sha256.Sum256(rawToken)
+	expiresAt := time.Now().UTC().Add(10 * time.Minute)
 	mock.ExpectQuery("SELECT u.id, u.store_id, u.name, u.email, u.role").
 		WithArgs(tokenHash[:]).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "store_id", "name", "email", "role"}).
-			AddRow("user-1", "store-1", "Owner", "owner@example.com", "owner"))
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "store_id", "name", "email", "role", "expires_at", "session_age_microseconds",
+		}).AddRow("user-1", "store-1", "Owner", "owner@example.com", "owner", expiresAt, int64(5*time.Minute/time.Microsecond)))
 
 	router := authRouter(db)
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
@@ -175,8 +181,36 @@ func TestMeReturnsCurrentSessionUser(t *testing.T) {
 		t.Fatalf("expected status %d, got %d: %s", http.StatusOK, response.Code, response.Body.String())
 	}
 	if !strings.Contains(response.Body.String(), `"store_id":"store-1"`) ||
-		strings.Contains(response.Body.String(), "password_hash") {
+		strings.Contains(response.Body.String(), "password_hash") ||
+		!strings.Contains(response.Body.String(), `"expires_at"`) {
 		t.Fatalf("unexpected current-user response: %s", response.Body.String())
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExpiredSessionIsRejected(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	rawToken := []byte("01234567890123456789012345678901")
+	tokenHash := sha256.Sum256(rawToken)
+	mock.ExpectQuery("(?s)SELECT.*created_at > DATE_SUB\\(CURRENT_TIMESTAMP\\(6\\), INTERVAL 15 MINUTE\\)").
+		WithArgs(tokenHash[:]).
+		WillReturnError(sql.ErrNoRows)
+
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: hex.EncodeToString(rawToken)})
+	response := httptest.NewRecorder()
+	authRouter(db).ServeHTTP(response, request)
+
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("expected expired session status %d, got %d: %s", http.StatusUnauthorized, response.Code, response.Body.String())
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
@@ -330,8 +364,9 @@ func TestCreateStaffRequiresOwnerRole(t *testing.T) {
 	tokenHash := sha256.Sum256(rawToken)
 	mock.ExpectQuery("SELECT u.id, u.store_id, u.name, u.email, u.role").
 		WithArgs(tokenHash[:]).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "store_id", "name", "email", "role"}).
-			AddRow("staff-1", "store-1", "Staff", "staff@example.com", "staff"))
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "store_id", "name", "email", "role", "expires_at", "session_age_microseconds",
+		}).AddRow("staff-1", "store-1", "Staff", "staff@example.com", "staff", time.Now().UTC().Add(10*time.Minute), int64(5*time.Minute/time.Microsecond)))
 
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/auth/users", strings.NewReader(
 		`{"name":"Staff Baru","email":"new@example.com","password":"correct-password"}`,
@@ -361,8 +396,9 @@ func TestOwnerCanCreateStaffAccount(t *testing.T) {
 	tokenHash := sha256.Sum256(rawToken)
 	mock.ExpectQuery("SELECT u.id, u.store_id, u.name, u.email, u.role").
 		WithArgs(tokenHash[:]).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "store_id", "name", "email", "role"}).
-			AddRow("owner-1", "store-1", "Owner", "owner@example.com", "owner"))
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "store_id", "name", "email", "role", "expires_at", "session_age_microseconds",
+		}).AddRow("owner-1", "store-1", "Owner", "owner@example.com", "owner", time.Now().UTC().Add(10*time.Minute), int64(5*time.Minute/time.Microsecond)))
 	mock.ExpectExec("INSERT INTO users").
 		WithArgs(sqlmock.AnyArg(), "store-1", "Staff Baru", "staff@example.com", passwordHashMatcher{password: "correct-password"}).
 		WillReturnResult(sqlmock.NewResult(1, 1))

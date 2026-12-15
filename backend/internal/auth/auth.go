@@ -17,7 +17,7 @@ import (
 
 const (
 	sessionCookieName = "stockwise_session"
-	sessionLifetime   = 24 * time.Hour
+	sessionLifetime   = 15 * time.Minute
 	maxLoginBodyBytes = 1 << 20
 	maxPasswordBytes  = 72
 )
@@ -43,6 +43,7 @@ type loginRequest struct {
 }
 
 const userContextKey = "authenticated_user"
+const sessionExpiresAtContextKey = "session_expires_at"
 
 func NewHandler(db *sql.DB, logger *slog.Logger, secureCookie bool, sameSite http.SameSite) *Handler {
 	if logger == nil {
@@ -138,7 +139,7 @@ func (h *Handler) Login(c *gin.Context) {
 		Expires:  expiresAt,
 		MaxAge:   int(sessionLifetime.Seconds()),
 	})
-	c.JSON(http.StatusOK, gin.H{"user": user})
+	c.JSON(http.StatusOK, gin.H{"user": user, "expires_at": expiresAt})
 }
 
 func (h *Handler) Logout(c *gin.Context) {
@@ -184,15 +185,27 @@ func (h *Handler) RequireAuth() gin.HandlerFunc {
 
 		tokenHash := sha256.Sum256(rawToken)
 		var user User
+		var databaseExpiresAt time.Time
+		var sessionAgeMicroseconds int64
 		err = h.db.QueryRowContext(c.Request.Context(), `
-			SELECT u.id, u.store_id, u.name, u.email, u.role
+			SELECT u.id, u.store_id, u.name, u.email, u.role, s.expires_at,
+			       TIMESTAMPDIFF(MICROSECOND, s.created_at, CURRENT_TIMESTAMP(6))
 			FROM sessions s
 			JOIN users u ON u.id = s.user_id
 			WHERE s.token_hash = ?
 			  AND s.expires_at > UTC_TIMESTAMP(6)
+			  AND s.created_at > DATE_SUB(CURRENT_TIMESTAMP(6), INTERVAL 15 MINUTE)
 			  AND u.is_active = 1
 			LIMIT 1
-		`, tokenHash[:]).Scan(&user.ID, &user.StoreID, &user.Name, &user.Email, &user.Role)
+		`, tokenHash[:]).Scan(
+			&user.ID,
+			&user.StoreID,
+			&user.Name,
+			&user.Email,
+			&user.Role,
+			&databaseExpiresAt,
+			&sessionAgeMicroseconds,
+		)
 		if errors.Is(err, sql.ErrNoRows) {
 			writeError(c, http.StatusUnauthorized, "UNAUTHENTICATED", "Autentikasi diperlukan.")
 			c.Abort()
@@ -205,7 +218,14 @@ func (h *Handler) RequireAuth() gin.HandlerFunc {
 			return
 		}
 
+		sessionExpiresAt := time.Now().UTC().Add(
+			sessionLifetime - time.Duration(sessionAgeMicroseconds)*time.Microsecond,
+		)
+		if databaseExpiresAt.Before(sessionExpiresAt) {
+			sessionExpiresAt = databaseExpiresAt
+		}
 		c.Set(userContextKey, user)
+		c.Set(sessionExpiresAtContextKey, sessionExpiresAt)
 		c.Next()
 	}
 }
@@ -216,7 +236,12 @@ func (h *Handler) Me(c *gin.Context) {
 		writeError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Terjadi kesalahan pada server.")
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"user": user})
+	expiresAt, ok := c.Get(sessionExpiresAtContextKey)
+	if !ok {
+		writeError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Terjadi kesalahan pada server.")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"user": user, "expires_at": expiresAt})
 }
 
 func UserFromContext(c *gin.Context) (User, bool) {

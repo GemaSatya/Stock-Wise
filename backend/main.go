@@ -15,7 +15,9 @@ import (
 	"github.com/GemaSatya/StockWise/internal/auth"
 	"github.com/GemaSatya/StockWise/internal/config"
 	"github.com/GemaSatya/StockWise/internal/database"
+	"github.com/GemaSatya/StockWise/internal/inventory"
 	"github.com/GemaSatya/StockWise/internal/product"
+	"github.com/GemaSatya/StockWise/internal/sale"
 	"github.com/gin-gonic/gin"
 )
 
@@ -126,6 +128,8 @@ func newRouter(db *sql.DB, cfg config.Config, logger *slog.Logger) *gin.Engine {
 	authHandler := auth.NewHandler(db, logger, cfg.AppEnv == "production", sameSite)
 	authHandler.RegisterRoutes(api)
 	product.NewHandler(db, logger).RegisterRoutes(api, authHandler)
+	inventory.NewHandler(db, logger).RegisterRoutes(api, authHandler)
+	sale.NewHandler(db, logger).RegisterRoutes(api, authHandler)
 	return router
 }
 

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { apiRequest } from '../lib/api-client'
 
 const navigation = [
   { to: '/dashboard', icon: 'dashboard', label: 'Dashboard', end: true },
@@ -21,11 +22,26 @@ const pageTitles: Record<string, string> = {
 
 export default function DashboardLayout() {
   const [menuOpen, setMenuOpen] = useState(false)
+  const [isLoggingOut, setIsLoggingOut] = useState(false)
+  const [logoutError, setLogoutError] = useState('')
   const location = useLocation()
   const navigate = useNavigate()
-  const title = location.pathname.startsWith('/sales/')
-    ? 'Detail transaksi'
-    : pageTitles[location.pathname] ?? 'StockWise'
+  const title = pageTitles[location.pathname]
+    ?? (location.pathname.startsWith('/sales/') ? 'Detail transaksi' : 'StockWise')
+
+  async function handleLogout() {
+    setIsLoggingOut(true)
+    setLogoutError('')
+    try {
+      await apiRequest('/api/v1/auth/logout', { method: 'POST' })
+      navigate('/login', { replace: true })
+    } catch (error) {
+      setLogoutError(
+        error instanceof Error ? error.message : 'Gagal keluar dari akun. Silakan coba lagi.',
+      )
+      setIsLoggingOut(false)
+    }
+  }
 
   return (
     <div className="app-shell">
@@ -109,19 +125,25 @@ export default function DashboardLayout() {
             <span className="topbar-divider" />
             <button
               className="profile-button"
-              onClick={() => navigate('/login')}
+              type="button"
+              onClick={() => void handleLogout()}
+              disabled={isLoggingOut}
               aria-label="Keluar dari akun"
+              title="Keluar dari akun"
             >
               <span className="profile-avatar">RK</span>
               <span className="profile-copy">
-                <strong>Rina Kartika</strong>
+                <strong>{isLoggingOut ? 'Sedang keluar...' : 'Rina Kartika'}</strong>
                 <small>Owner</small>
               </span>
-              <span className="material-symbols-outlined">expand_more</span>
+              <span className="material-symbols-outlined">
+                {isLoggingOut ? 'progress_activity' : 'logout'}
+              </span>
             </button>
           </div>
         </header>
         <main className="page-content">
+          {logoutError && <p className="inline-notice" role="alert">{logoutError}</p>}
           <Outlet />
         </main>
       </div>

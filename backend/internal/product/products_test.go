@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
 	"github.com/GemaSatya/StockWise/internal/auth"
@@ -242,8 +243,9 @@ func expectAuthenticatedUser(mock sqlmock.Sqlmock, role string) {
 	tokenHash := sha256.Sum256(rawToken)
 	mock.ExpectQuery("SELECT u.id, u.store_id, u.name, u.email, u.role").
 		WithArgs(tokenHash[:]).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "store_id", "name", "email", "role"}).
-			AddRow("user-1", "store-1", "Test User", "user@example.com", role))
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "store_id", "name", "email", "role", "expires_at", "session_age_microseconds",
+		}).AddRow("user-1", "store-1", "Test User", "user@example.com", role, time.Now().UTC().Add(10*time.Minute), int64(5*time.Minute/time.Microsecond)))
 }
 
 func authenticatedRequest(method, path, body string) *http.Request {
